@@ -273,8 +273,8 @@ def test_redis_list_dispatch_recovery_runs_includes_queued_and_running_only_olde
 
 
 def test_redis_dispatch_scan_pages_past_recent_terminal_history_and_returns_oldest_active():
-    from datetime import UTC, datetime, timedelta
     import json
+    from datetime import UTC, datetime, timedelta
 
     from app.storage.redis_state import RedisStateStore
 
