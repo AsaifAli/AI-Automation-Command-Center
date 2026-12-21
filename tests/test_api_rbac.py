@@ -293,7 +293,7 @@ def test_queued_gateway_token_is_encrypted_and_only_reference_enters_rq(monkeypa
         api_admin_keys="admin-key",
     )
     monkeypatch.setattr(auth_module, "get_settings", lambda: settings)
-    monkeypatch.setattr(api_module, "verify_flowpilot_gateway_session", lambda token: 600)
+    monkeypatch.setattr(api_module, "verify_flowpilot_gateway_session", lambda token: api_module.GatewaySessionLifetime(600, "a" * 64))
     monkeypatch.setattr(api_module.settings, "inline_execution", False)
     monkeypatch.setattr(api_module.settings, "database_url", "postgresql://test/db")
     monkeypatch.setattr(api_module.settings, "llm_gateway_url", "https://gateway.example/v1")
@@ -359,7 +359,7 @@ def test_queued_gateway_token_fails_closed_without_postgres(monkeypatch):
         api_admin_keys="admin-key",
     )
     monkeypatch.setattr(auth_module, "get_settings", lambda: settings)
-    monkeypatch.setattr(api_module, "verify_flowpilot_gateway_session", lambda token: 600)
+    monkeypatch.setattr(api_module, "verify_flowpilot_gateway_session", lambda token: api_module.GatewaySessionLifetime(600, "a" * 64))
     monkeypatch.setattr(api_module.settings, "inline_execution", False)
     monkeypatch.setattr(api_module.settings, "database_url", "")
     fake_repo = FakeRepo()
@@ -385,7 +385,7 @@ def test_queued_gateway_token_fails_closed_without_encryption_key(monkeypatch):
         api_admin_keys="admin-key",
     )
     monkeypatch.setattr(auth_module, "get_settings", lambda: settings)
-    monkeypatch.setattr(api_module, "verify_flowpilot_gateway_session", lambda token: 600)
+    monkeypatch.setattr(api_module, "verify_flowpilot_gateway_session", lambda token: api_module.GatewaySessionLifetime(600, "a" * 64))
     monkeypatch.setattr(api_module.settings, "inline_execution", False)
     monkeypatch.setattr(api_module.settings, "database_url", "postgresql://test/db")
     monkeypatch.setattr(api_module.settings, "llm_gateway_url", "https://gateway.example/v1")
@@ -447,12 +447,14 @@ def test_gateway_session_verifier_requires_active_flowpilot_audience(monkeypatch
         "project": "flowpilot",
         "session_project": "portfolio",
         "expires_at": int(time.time()) + 300,
+        "owner_scope": "a" * 64,
     })
     FakeClient.response = valid
     monkeypatch.setattr(api_module.httpx, "Client", FakeClient)
 
     remaining = api_module.verify_flowpilot_gateway_session("test-session-token")
     assert 0 < remaining <= 300
+    assert remaining.owner_scope == "a" * 64
 
     FakeClient.response = FakeResponse({
         "active": True,
@@ -484,7 +486,7 @@ def test_inline_gateway_token_is_request_scoped_and_not_persisted(monkeypatch):
         api_admin_keys="admin-key",
     )
     monkeypatch.setattr(auth_module, "get_settings", lambda: settings)
-    monkeypatch.setattr(api_module, "verify_flowpilot_gateway_session", lambda token: 600)
+    monkeypatch.setattr(api_module, "verify_flowpilot_gateway_session", lambda token: api_module.GatewaySessionLifetime(600, "a" * 64))
     monkeypatch.setattr(api_module.settings, "inline_execution", True)
     fake_repo = FakeRepo()
     monkeypatch.setattr(api_module, "repo", fake_repo)
