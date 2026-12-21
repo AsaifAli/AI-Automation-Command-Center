@@ -4,16 +4,17 @@ Historical audit snapshot: 15 November 2026. The findings below were superseded 
 
 ## Coordinated remediation verification — 22 December 2026
 
-Latest inspected `main` commit: `5d5516a13198316e548da81da740d98ee34f86c0` — stale claimed RQ execution recovery.
+Latest verified `main` code commit: `918c41417e299c9f8e0d697aed7fe3e9bc9d46a6` — bounded Redis recovery paging and clean regression-test imports.
 
-Latest inspected GitHub Actions run: [CI run 50877084513](https://github.com/AsaifAli/AI-Automation-Command-Center/actions/runs/50877084513), successful.
+Latest GitHub Actions run: [CI run 50879066602](https://github.com/AsaifAli/AI-Automation-Command-Center/actions/runs/50879066602), successful.
 
 - Ruff: passed.
-- Backend tests: **249 passed**, 6 warnings.
+- Backend tests: **250 passed**, 6 warnings.
 - Workflow evaluation suite: passed.
 - Python compile check: passed.
 - Docker Compose configuration validation: passed.
 - Application image build: passed.
+- Redis recovery pages through up to 100,000 recent records and returns the oldest active candidates up to the 10,000-run cap; a regression fixture proves it finds old active runs behind terminal history.
 
 Current code-level controls verified in source and regression coverage:
 
@@ -36,7 +37,7 @@ These are repository/CI results, not live Render acceptance.
 6. **Branch governance — OPEN:** GitHub reports `main` as unprotected. Enable required CI checks and prohibit force-pushes through repository settings; the source connector cannot apply this account-level setting.
 7. **No production certification:** do not label this deployment production-ready until the live acceptance checklist and external gates above have evidence attached.
 
-## Verified from the live repository
+## Historical verification record — superseded
 
 Latest commit: `c8bad65` — `fix: organize smoke test imports`.
 
@@ -51,7 +52,7 @@ Latest inspected GitHub Actions run: [CI #28](https://github.com/AsaifAli/AI-Aut
 
 Earlier user-provided local Docker logs also showed the four workflow types completing and an outreach approval being recorded. Those local results are useful evidence, but they are not a live Render acceptance test.
 
-## Not yet production-accepted
+## Historical audit findings — superseded
 
 1. Tenant/session ownership is not enforced on run history or run lookup. The public UI shares a server-side operator credential and reads shared run history. Do not use the public demo for confidential multi-client data until this is fixed.
 2. Public live inference has no verified per-session/user quota, concurrency limit, or spend ceiling.
