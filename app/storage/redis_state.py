@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import logging
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -13,6 +14,8 @@ from redis.exceptions import WatchError
 
 from app.core.config import Settings
 from app.storage.approval import apply_approval_decision
+
+logger = logging.getLogger(__name__)
 
 
 def _json_dumps(value: Any) -> str:
@@ -586,11 +589,52 @@ class RedisStateStore:
         return self._read_runs(limit=safe_limit, owner_id=None if include_all else owner_id)
 
     def list_dispatch_recovery_runs(self, limit: int = 10000) -> list[dict[str, Any]]:
-        """Read bounded queued/running candidates and prioritize the oldest records."""
+        """Page through a bounded recent window and return the oldest active candidates."""
         safe_limit = min(max(int(limit), 1), 10000)
-        runs = self._read_runs(limit=10000)
-        candidates = [run for run in runs if run.get("status") in {"queued", "running"}]
-        candidates.sort(key=lambda item: (str(item.get("created_at") or ""), str(item.get("run_id") or "")))
+        scan_limit = 100000
+        page_size = 500
+        index = self._key("runs")
+        candidates: list[dict[str, Any]] = []
+        offset = 0
+        last_page_size = 0
+
+        while offset < scan_limit:
+            run_ids = self.client.zrevrange(
+                index,
+                offset,
+                min(offset + page_size, scan_limit) - 1,
+            )
+            last_page_size = len(run_ids)
+            if not run_ids:
+                break
+            keys = [
+                self._run_key(item.decode() if isinstance(item, bytes) else str(item))
+                for item in run_ids
+            ]
+            raw_runs = self.client.mget(keys)
+            for raw in raw_runs:
+                run = self._decode(raw)
+                if run and run.get("status") in {"queued", "running"}:
+                    candidates.append(run)
+            offset += len(run_ids)
+            if len(run_ids) < page_size:
+                break
+
+        if offset >= scan_limit and last_page_size == page_size:
+            logger.warning(
+                "dispatch_recovery_redis_scan_limit_reached scanned=%s active_candidates=%s",
+                offset,
+                len(candidates),
+            )
+
+        candidates.sort(
+            key=lambda item: (
+                item.get("created_at").isoformat()
+                if isinstance(item.get("created_at"), datetime)
+                else str(item.get("created_at") or ""),
+                str(item.get("run_id") or ""),
+            )
+        )
         return candidates[:safe_limit]
 
     def list_queued_runs(self, limit: int = 10000) -> list[dict[str, Any]]:

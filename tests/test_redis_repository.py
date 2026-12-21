@@ -270,3 +270,47 @@ def test_redis_list_dispatch_recovery_runs_includes_queued_and_running_only_olde
     candidates = repo.list_dispatch_recovery_runs()
     assert [run["run_id"] for run in candidates] == [queued, running]
     assert all(run["status"] in {"queued", "running"} for run in candidates)
+
+
+def test_redis_dispatch_scan_pages_past_recent_terminal_history_and_returns_oldest_active():
+    from datetime import UTC, datetime, timedelta
+    import json
+
+    from app.storage.redis_state import RedisStateStore
+
+    total = 11050
+    identifiers = [f"run-{index:05d}" for index in reversed(range(total))]
+    records = {}
+    base = datetime(2026, 1, 1, tzinfo=UTC)
+    for index in range(total):
+        run_id = f"run-{index:05d}"
+        status = "queued" if index in {500, 1000} else "completed"
+        if index == 500:
+            status = "running"
+        records[f"flowpilot-test:run:{run_id}"] = json.dumps({
+            "run_id": run_id,
+            "owner_id": "owner-test",
+            "workflow": "competitor",
+            "status": status,
+            "created_at": (base + timedelta(seconds=index)).isoformat(),
+        }).encode("utf-8")
+
+    class FakePagedRedis:
+        def __init__(self):
+            self.offsets = []
+
+        def zrevrange(self, key, start, end):
+            self.offsets.append(start)
+            return [run_id.encode("utf-8") for run_id in identifiers[start:end + 1]]
+
+        def mget(self, keys):
+            return [records.get(key) for key in keys]
+
+    state = RedisStateStore.__new__(RedisStateStore)
+    state.prefix = "flowpilot-test"
+    state.client = FakePagedRedis()
+
+    candidates = state.list_dispatch_recovery_runs(limit=10)
+
+    assert [run["run_id"] for run in candidates] == ["run-00500", "run-01000"]
+    assert state.client.offsets[:3] == [0, 500, 1000]
