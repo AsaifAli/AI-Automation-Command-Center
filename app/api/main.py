@@ -1225,7 +1225,7 @@ async def run_workflow(
         )
         request_fingerprint = hashlib.sha256(fingerprint_source.encode("utf-8")).hexdigest()
         owner_key = hashlib.sha256(
-            f"{owner_id}\\0{idempotency_key}".encode("utf-8")
+            f"{owner_id}\\0{idempotency_key}".encode()
         ).hexdigest()
         run_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"flowpilot:{owner_key}"))
         try:

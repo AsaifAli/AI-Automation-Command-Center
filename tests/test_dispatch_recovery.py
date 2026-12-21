@@ -1,6 +1,6 @@
 import pytest
 
-import app.api.main as main
+from app.api import main
 
 
 class FakeRepo:
