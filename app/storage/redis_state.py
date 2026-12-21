@@ -585,6 +585,14 @@ class RedisStateStore:
         safe_limit = min(max(int(limit), 1), 100)
         return self._read_runs(limit=safe_limit, owner_id=None if include_all else owner_id)
 
+    def list_queued_runs(self, limit: int = 10000) -> list[dict[str, Any]]:
+        """Read bounded queued-run candidates and prioritize the oldest records."""
+        safe_limit = min(max(int(limit), 1), 10000)
+        runs = self._read_runs(limit=10000)
+        queued = [run for run in runs if run.get("status") == "queued"]
+        queued.sort(key=lambda item: (str(item.get("created_at") or ""), str(item.get("run_id") or "")))
+        return queued[:safe_limit]
+
     def clear_history(self) -> int:
         runs = self._read_runs(limit=10000)
         if any(run.get("status") in {"queued", "running", "paused", "awaiting_approval"} for run in runs):

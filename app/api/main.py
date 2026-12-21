@@ -303,7 +303,7 @@ async def recover_pending_dispatches(limit: int = 100) -> dict[str, int]:
     ):
         return {"recovered": 0, "failed": 0, "skipped": 0}
 
-    runs = await asyncio.to_thread(repo.list_runs, limit, include_all=True)
+    runs = await asyncio.to_thread(repo.list_queued_runs, limit)
     recovered = failed = skipped = 0
     for run in runs:
         if run.get("status") != "queued":

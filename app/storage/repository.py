@@ -1183,6 +1183,29 @@ class Repository:
             rows = conn.execute(query, params).fetchall()
         return [self._row_to_run(row) for row in rows]
 
+    def list_queued_runs(self, limit: int = 10000) -> list[dict[str, Any]]:
+        """List queued records oldest-first for dispatch recovery, across all owners."""
+        safe_limit = min(max(int(limit), 1), 10000)
+        if self._redis_state is not None:
+            return self._redis_state.list_queued_runs(safe_limit)
+        if self._use_memory:
+            with self._memory_lock:
+                queued = [
+                    run for run in self._memory_runs.values()
+                    if run.get("status") == "queued"
+                ]
+                queued.sort(key=lambda item: item["created_at"])
+                return copy.deepcopy(queued[:safe_limit])
+        with self._connect() as conn:
+            rows = conn.execute(
+                """SELECT * FROM workflow_runs
+                   WHERE status='queued'
+                   ORDER BY created_at ASC, run_id ASC
+                   LIMIT %s""",
+                (safe_limit,),
+            ).fetchall()
+        return [self._row_to_run(row) for row in rows]
+
     def clear_history(self) -> int:
         if self._redis_state is not None:
             return self._redis_state.clear_history()

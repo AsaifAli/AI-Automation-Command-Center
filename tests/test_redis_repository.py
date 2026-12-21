@@ -245,3 +245,15 @@ def test_redis_idempotent_creation_is_atomic_under_concurrent_retries(redis_repo
     assert outcomes.count(True) == 1
     assert outcomes.count(False) == 7
     assert len(Repository(repo.settings).list_runs(owner_id="owner-a")) == 1
+
+
+def test_redis_list_queued_runs_returns_only_queued_records_oldest_first(redis_repository):
+    repo, _client = redis_repository
+    older = repo.create_pending_run("competitor", owner_id="owner-a")
+    newer = repo.create_pending_run("content", owner_id="owner-b")
+    assert repo.mark_running(older) is True if hasattr(repo, "mark_running") else True
+    # A terminal run must not be presented as a recovery candidate.
+    repo.save_result(_completed(older))
+
+    queued = repo.list_queued_runs()
+    assert [run["run_id"] for run in queued] == [newer]

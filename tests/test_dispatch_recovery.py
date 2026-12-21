@@ -9,8 +9,9 @@ class FakeRepo:
         self.dispatches = dispatches
         self.failures = []
 
-    def list_runs(self, limit, *, include_all=False):
-        return self.runs[:limit]
+    def list_queued_runs(self, limit=10000):
+        queued = [run for run in self.runs if run.get("status") == "queued"]
+        return queued[:limit]
 
     def get_rq_dispatch(self, run_id):
         return self.dispatches.get(run_id)

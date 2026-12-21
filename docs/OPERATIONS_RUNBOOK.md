@@ -21,7 +21,7 @@ Do not use a successful liveness probe as proof that the queue, database, LLM pr
 
 ## Stuck queued/running run
 
-The current release still needs durable outbox/reconciliation implementation. Until that ships, do not manually replay arbitrary RQ jobs without checking the matching PostgreSQL row and job ID. Avoid duplicate external actions. Once recovery is implemented, follow the runbook added by that change.
+Startup reconciliation reads queued records oldest-first (up to 10,000 candidates) rather than scanning the latest mixed terminal/run history. It reuses the persisted dispatch generation and envelope. Recovery remains intentionally bounded; inspect the startup recovery log for the reported recovered/failed/skipped counts and investigate a candidate count that reaches the 10,000 cap.
 
 ## Provider outage and structured content validation
 
@@ -97,8 +97,8 @@ required.
 
 ## Startup dispatch recovery
 
-For durable queue topologies, API startup now scans the most recent 100 run records before starting the embedded worker. Queued runs with a persisted RQ envelope but no queue job are re-enqueued using the same dispatch generation and job ID. QStash runs with a durable envelope but no recorded message ID are republished with the existing generation-scoped deduplication ID.
+For durable queue topologies, API startup now scans queued records oldest-first (up to 10,000 candidates) before starting the embedded worker. Queued runs with a persisted RQ envelope but no queue job are re-enqueued using the same dispatch generation and job ID. QStash runs with a durable envelope but no recorded message ID are republished with the existing generation-scoped deduplication ID.
 
 Recovery never replays a job already present in an active RQ state. A terminal RQ job paired with a still-queued run is marked failed rather than blindly re-executed, because the job may have performed work before its final state update. A queued run with no durable envelope is marked failed with `dispatch_envelope_missing`; its original input cannot be reconstructed safely.
 
-This is a bounded startup reconciliation pass, not a periodic sweeper. The 100-run scan is intentionally constrained for the existing small service topology; older or larger backlogs require a dedicated operator reconciliation using the persisted run/job IDs. Check startup logs for `queued_dispatch_recovery_complete` and investigate every recovered/failed count before relying on the queue.
+This is a bounded startup reconciliation pass, not a periodic sweeper. The 10,000-candidate scan is intentionally bounded for the existing service topology; if the recovery candidate count reaches the cap, perform a broader operator reconciliation using the persisted run/job IDs before claiming the backlog is clear. Check startup logs for `queued_dispatch_recovery_complete` and investigate every recovered/failed count before relying on the queue.
