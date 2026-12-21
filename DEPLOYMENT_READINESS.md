@@ -1,6 +1,40 @@
 # FlowPilot Deployment Readiness
 
-Audit snapshot: 15 November 2026. Default branch: `main`.
+Historical audit snapshot: 15 November 2026. The findings below were superseded by later implementation work.
+
+## Coordinated remediation verification — 22 December 2026
+
+Latest inspected `main` commit: `5d5516a13198316e548da81da740d98ee34f86c0` — stale claimed RQ execution recovery.
+
+Latest inspected GitHub Actions run: [CI run 50877084513](https://github.com/AsaifAli/AI-Automation-Command-Center/actions/runs/50877084513), successful.
+
+- Ruff: passed.
+- Backend tests: **249 passed**, 6 warnings.
+- Workflow evaluation suite: passed.
+- Python compile check: passed.
+- Docker Compose configuration validation: passed.
+- Application image build: passed.
+
+Current code-level controls verified in source and regression coverage:
+
+- Run reads and approval decisions are owner-scoped for workspace principals; admin cross-owner access is explicit.
+- Approval transitions require the run to be awaiting approval; content drafts are decided individually and duplicate item decisions are rejected.
+- Dispatch envelopes and generation IDs are persisted before queue publication. Startup recovery re-enqueues missing RQ jobs using the same generation, skips jobs still in an active queue state, and does not replay terminal jobs.
+- Claimed RQ runs whose job disappeared or reached a terminal state are marked failed for manual review rather than replayed. QStash claimed runs are left untouched because the service does not independently query QStash delivery state.
+- Run creation accepts an optional owner-scoped `Idempotency-Key`; repeated same-payload requests return the original run, changed payload reuse returns HTTP 409, and concurrent Redis creation is atomic.
+- Unknown/BYOK token cost is represented as unavailable (`null`), not as a misleading USD 0.00 estimate.
+
+These are repository/CI results, not live Render acceptance.
+
+## Remaining production and external acceptance gates
+
+1. **Outbox/dispatch guarantee — PARTIAL:** generation-scoped persisted dispatch plus startup reconciliation closes the primary enqueue crash window, but there is no single database/queue transaction. RQ claimed-job loss is marked for review without replay. QStash claimed deliveries are intentionally not requeued without authoritative remote status. Redis recovery reads a bounded recent run window; investigate the startup recovery counts and backlog before declaring all historical runs reconciled.
+2. **Spend controls — OPEN:** usage metadata now distinguishes unknown cost from zero cost, but hard per-workspace budgets, concurrent inference ceilings and provider spend enforcement are not implemented or live-accepted.
+3. **Live Gateway/BYOK — EXTERNAL:** project-bound handoff, encrypted job credential storage and worker consumption have repository tests, but a real Studio → Gateway → API → worker → provider acceptance run has not been captured.
+4. **Durability/restore — EXTERNAL:** hosted PostgreSQL/Redis configuration, backup policy, restore drill, RPO/RTO and rollback have not been demonstrated against production.
+5. **Monitoring — PARTIAL/EXTERNAL:** telemetry and local instrumentation exist; the selected hosted deployment must be verified for traces, metrics, alert delivery and on-call paging.
+6. **Branch governance — OPEN:** GitHub reports `main` as unprotected. Enable required CI checks and prohibit force-pushes through repository settings; the source connector cannot apply this account-level setting.
+7. **No production certification:** do not label this deployment production-ready until the live acceptance checklist and external gates above have evidence attached.
 
 ## Verified from the live repository
 
