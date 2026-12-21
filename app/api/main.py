@@ -524,9 +524,12 @@ def shutdown() -> None:
 
 @app.middleware("http")
 async def request_context(request: Request, call_next):
-    request_id = request.headers.get(
-        "X-Request-ID",
-        str(uuid.uuid4()),
+    candidate_request_id = request.headers.get("X-Request-ID", "").strip()
+    request_id = (
+        candidate_request_id
+        if 8 <= len(candidate_request_id) <= 100
+        and re.fullmatch(r"[A-Za-z0-9._-]+", candidate_request_id)
+        else str(uuid.uuid4())
     )
 
     is_write_api = (
