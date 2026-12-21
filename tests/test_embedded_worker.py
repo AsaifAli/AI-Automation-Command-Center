@@ -179,7 +179,8 @@ def test_worker_process_exits_on_registration_error_for_supervisor_retry(monkeyp
     assert calls == ["created", "work"]
 
 
-def test_api_forks_embedded_worker_before_initializing_parent_telemetry(monkeypatch):
+@pytest.mark.asyncio
+async def test_api_forks_embedded_worker_before_initializing_parent_telemetry(monkeypatch):
     import app.api.main as api_module
 
     calls = []
@@ -199,7 +200,7 @@ def test_api_forks_embedded_worker_before_initializing_parent_telemetry(monkeypa
     monkeypatch.setattr(api_module, "configure_telemetry", lambda _settings: calls.append("telemetry"))
     monkeypatch.setattr(api_module, "embedded_rq_worker", None)
 
-    api_module.startup()
+    await api_module.startup()
 
     assert calls == ["llm", "worker-created", "worker-start", "telemetry"]
 

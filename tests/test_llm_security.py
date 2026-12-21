@@ -150,7 +150,7 @@ def test_gateway_session_takes_precedence_over_demo_mode(monkeypatch):
     assert result["provider"] == "portfolio-gateway"
     assert result["model"] == "gemini/gemini-flash"
     assert result["usage"]["cost_estimate_available"] is False
-    assert result["usage"]["estimated_cost_usd"] == 0.0
+    assert result["usage"]["estimated_cost_usd"] is None
     assert calls[0][0] == "https://gateway.example/v1/chat/completions"
     assert calls[0][2]["Authorization"] == "Bearer short-lived-session-token"
     assert calls[0][3]["follow_redirects"] is False
