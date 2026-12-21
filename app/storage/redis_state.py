@@ -199,7 +199,13 @@ class RedisStateStore:
         self._append_audit(run_id, "queued", {"workflow": workflow})
         return run_id
 
-    def ensure_pending_run(self, run_id: str, workflow: str, owner_id: str) -> None:
+    def ensure_pending_run(
+        self,
+        run_id: str,
+        workflow: str,
+        owner_id: str,
+        request_fingerprint: str | None = None,
+    ) -> bool:
         try:
             normalized = str(uuid.UUID(str(run_id)))
         except (TypeError, ValueError, AttributeError) as exc:
@@ -211,30 +217,55 @@ class RedisStateStore:
         if not isinstance(owner_id, str) or not owner_id.strip() or len(owner_id) > 256:
             raise ValueError("Workflow owner scope is invalid.")
 
-        existing = self._load_run(normalized)
-        if existing:
-            if existing.get("workflow") != workflow or existing.get("owner_id") != owner_id:
-                raise ValueError("Workflow run scope does not match the existing run.")
-            return
-        self._save_run({
-            "run_id": normalized,
-            "owner_id": owner_id,
-            "workflow": workflow,
-            "status": "queued",
-            "resume_status": None,
-            "dispatch_payload": None,
-            "qstash_message_id": None,
-            "rq_job_id": None,
-            "dispatch_generation": 0,
-            "pending_result": None,
-            "output": {},
-            "evidence": [],
-            "duration_ms": 0,
-            "created_at": datetime.now(UTC),
-            "usage": None,
-            "warnings": [],
-        })
-        self._append_audit(normalized, "queued", {"workflow": workflow})
+        key = self._run_key(normalized)
+        now = datetime.now(UTC)
+        while True:
+            with self.client.pipeline() as pipe:
+                try:
+                    pipe.watch(key)
+                    existing = self._decode(pipe.get(key))
+                    if existing:
+                        pipe.unwatch()
+                        if existing.get("workflow") != workflow or existing.get("owner_id") != owner_id:
+                            raise ValueError("Workflow run scope does not match the existing run.")
+                        if request_fingerprint is not None and existing.get("request_fingerprint") != request_fingerprint:
+                            raise ValueError("Idempotency key was already used with a different request payload.")
+                        return False
+
+                    run = {
+                        "run_id": normalized,
+                        "owner_id": owner_id,
+                        "request_fingerprint": request_fingerprint,
+                        "workflow": workflow,
+                        "status": "queued",
+                        "resume_status": None,
+                        "dispatch_payload": None,
+                        "qstash_message_id": None,
+                        "rq_job_id": None,
+                        "dispatch_generation": 0,
+                        "pending_result": None,
+                        "output": {},
+                        "evidence": [],
+                        "duration_ms": 0,
+                        "created_at": now,
+                        "usage": None,
+                        "warnings": [],
+                    }
+                    audit = {
+                        "event": "queued",
+                        "detail": {"workflow": workflow},
+                        "created_at": now.isoformat(),
+                    }
+                    pipe.multi()
+                    pipe.set(key, _json_dumps(run))
+                    self._index_run(pipe, run)
+                    audit_key = self._key(f"audit:{normalized}")
+                    pipe.lpush(audit_key, _json_dumps(audit))
+                    pipe.ltrim(audit_key, 0, 199)
+                    pipe.execute()
+                    return True
+                except WatchError:
+                    continue
 
     def _prepare_dispatch(self, run_id: str, payload: dict[str, Any], field: str) -> int:
         def update(run):

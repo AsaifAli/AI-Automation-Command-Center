@@ -95,6 +95,7 @@ app.add_middleware(
         "Content-Type",
         "X-API-Key",
         "X-Request-ID",
+        "Idempotency-Key",
         "X-LLM-Gateway-Token",
     ],
 )
@@ -1155,6 +1156,7 @@ async def run_workflow(
     principal: Principal = Depends(
         require_workspace_permission("runs:execute")
     ),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ):
     gateway_token = (llm_gateway_token or "").strip()
     encrypted_gateway_token: bytes | None = None
@@ -1211,8 +1213,82 @@ async def run_workflow(
         if submitted_payload_size > settings.qstash_workflow_max_payload_bytes - 20_000:
             raise HTTPException(status_code=413, detail="Workflow payload is too large for background delivery.")
 
-    run_id = await asyncio.to_thread(repo.create_pending_run, request.workflow.value, owner_id=owner_id)
     payload = dict(request.payload)
+    if idempotency_key is not None:
+        if not re.fullmatch(r"[A-Za-z0-9._~-]{8,128}", idempotency_key):
+            raise HTTPException(status_code=400, detail="Idempotency-Key must be 8-128 safe characters.")
+        fingerprint_source = json.dumps(
+            {"workflow": request.workflow.value, "payload": payload},
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=True,
+        )
+        request_fingerprint = hashlib.sha256(fingerprint_source.encode("utf-8")).hexdigest()
+        owner_key = hashlib.sha256(
+            f"{owner_id}\\0{idempotency_key}".encode("utf-8")
+        ).hexdigest()
+        run_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"flowpilot:{owner_key}"))
+        try:
+            created = await asyncio.to_thread(
+                repo.ensure_pending_run,
+                run_id,
+                request.workflow.value,
+                owner_id,
+                request_fingerprint,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        if not created:
+            existing = await asyncio.to_thread(repo.get_run, run_id, owner_id=owner_id)
+            if existing is None:
+                raise HTTPException(status_code=503, detail="The idempotent workflow record could not be loaded.")
+            if existing.get("status") != "queued" or settings.inline_execution:
+                return existing
+            if settings.qstash_workflow_enabled:
+                dispatch = await asyncio.to_thread(repo.get_qstash_dispatch, run_id)
+                if dispatch and isinstance(dispatch.get("payload"), dict):
+                    if dispatch.get("message_id"):
+                        return existing
+                    message_id = await _publish_qstash_message(
+                        dispatch["payload"], run_id, int(dispatch["generation"])
+                    )
+                    await asyncio.to_thread(
+                        repo.set_qstash_message_id, run_id, int(dispatch["generation"]), message_id
+                    )
+                    return await asyncio.to_thread(repo.get_run, run_id, owner_id=owner_id)
+            else:
+                dispatch = await asyncio.to_thread(repo.get_rq_dispatch, run_id)
+                if dispatch and isinstance(dispatch.get("payload"), dict):
+                    job_id = dispatch.get("job_id")
+                    existing_job = queue().fetch_job(job_id) if isinstance(job_id, str) and job_id else None
+                    if existing_job is not None:
+                        job_status = existing_job.get_status(refresh=True)
+                        status_value = str(getattr(job_status, "value", job_status)).lower()
+                        if status_value in {"queued", "started", "deferred", "scheduled"}:
+                            return existing
+                        failure = {
+                            "run_id": run_id,
+                            "workflow": request.workflow.value,
+                            "status": "failed",
+                            "output": {
+                                "error": "The original queue job reached a terminal state.",
+                                "failure_code": "idempotent_job_terminal",
+                                "recovery": "Review the existing run before submitting a new idempotency key.",
+                            },
+                            "evidence": [],
+                            "duration_ms": 0,
+                            "created_at": datetime.now(UTC),
+                            "usage": None,
+                            "warnings": ["A terminal job was not replayed for an idempotent request."],
+                        }
+                        await asyncio.to_thread(repo.fail_run_if_active, failure)
+                        return await asyncio.to_thread(repo.get_run, run_id, owner_id=owner_id)
+                    _enqueue_rq_dispatch(dispatch["payload"], int(dispatch["generation"]))
+                    return await asyncio.to_thread(repo.get_run, run_id, owner_id=owner_id)
+    else:
+        run_id = await asyncio.to_thread(
+            repo.create_pending_run, request.workflow.value, owner_id=owner_id
+        )
     credential_id: str | None = None
 
     if settings.qstash_workflow_enabled:

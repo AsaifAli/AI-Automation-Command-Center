@@ -58,6 +58,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS workflow_runs (
     run_id UUID PRIMARY KEY,
     owner_id TEXT NOT NULL DEFAULT 'legacy',
+    request_fingerprint TEXT,
     workflow VARCHAR(50) NOT NULL,
     status VARCHAR(50) NOT NULL,
     resume_status VARCHAR(50),
@@ -77,6 +78,7 @@ CREATE TABLE IF NOT EXISTS workflow_runs (
 -- Lightweight in-place migration for databases created by earlier portfolio releases.
 -- This keeps `docker compose up` upgrade-safe without requiring users to delete data.
 ALTER TABLE workflow_runs ADD COLUMN IF NOT EXISTS owner_id TEXT NOT NULL DEFAULT 'legacy';
+ALTER TABLE workflow_runs ADD COLUMN IF NOT EXISTS request_fingerprint TEXT;
 ALTER TABLE workflow_runs ADD COLUMN IF NOT EXISTS resume_status VARCHAR(50);
 ALTER TABLE workflow_runs ADD COLUMN IF NOT EXISTS dispatch_payload_json JSONB;
 ALTER TABLE workflow_runs ADD COLUMN IF NOT EXISTS qstash_message_id TEXT;
@@ -243,10 +245,13 @@ class Repository:
         run_id: str,
         workflow: str,
         owner_id: str,
-    ) -> None:
-        """Idempotently restore a queued run for a verified Workflow callback."""
+        request_fingerprint: str | None = None,
+    ) -> bool:
+        """Create a deterministic run once; validate owner, workflow and payload on replay."""
         if self._redis_state is not None:
-            return self._redis_state.ensure_pending_run(run_id, workflow, owner_id)
+            return self._redis_state.ensure_pending_run(
+                run_id, workflow, owner_id, request_fingerprint=request_fingerprint
+            )
         try:
             normalized_run_id = str(uuid.UUID(str(run_id)))
         except (TypeError, ValueError, AttributeError) as exc:
@@ -264,10 +269,13 @@ class Repository:
                 if existing:
                     if existing.get("workflow") != workflow or existing.get("owner_id") != owner_id:
                         raise ValueError("Workflow run scope does not match the existing run.")
-                    return
+                    if request_fingerprint is not None and existing.get("request_fingerprint") != request_fingerprint:
+                        raise ValueError("Idempotency key was already used with a different request payload.")
+                    return False
                 self._memory_runs[normalized_run_id] = {
                     "run_id": normalized_run_id,
                     "owner_id": owner_id,
+                    "request_fingerprint": request_fingerprint,
                     "workflow": workflow,
                     "status": "queued",
                     "resume_status": None,
@@ -283,29 +291,38 @@ class Repository:
                     "usage": None,
                     "warnings": [],
                 }
-            return
+                self._memory_events[normalized_run_id] = [{
+                    "event": "queued",
+                    "detail": {"workflow": workflow},
+                    "created_at": now,
+                }]
+            return True
         with self._connect() as conn:
             inserted = conn.execute(
-                """INSERT INTO workflow_runs(run_id,owner_id,workflow,status,created_at)
-                   VALUES (%s,%s,%s,%s,%s)
+                """INSERT INTO workflow_runs(
+                       run_id, owner_id, request_fingerprint, workflow, status, created_at
+                   ) VALUES (%s,%s,%s,%s,%s,%s)
                    ON CONFLICT (run_id) DO NOTHING
                    RETURNING run_id""",
-                (normalized_run_id, owner_id, workflow, "queued", now),
+                (normalized_run_id, owner_id, request_fingerprint, workflow, "queued", now),
             ).fetchone()
             existing = conn.execute(
-                "SELECT workflow, owner_id FROM workflow_runs WHERE run_id=%s",
+                "SELECT workflow, owner_id, request_fingerprint FROM workflow_runs WHERE run_id=%s",
                 (normalized_run_id,),
             ).fetchone()
             if not existing:
                 raise RuntimeError("Workflow run could not be restored.")
             if existing["workflow"] != workflow or existing["owner_id"] != owner_id:
                 raise ValueError("Workflow run scope does not match the existing run.")
+            if request_fingerprint is not None and existing["request_fingerprint"] != request_fingerprint:
+                raise ValueError("Idempotency key was already used with a different request payload.")
             if inserted:
                 conn.execute(
                     """INSERT INTO audit_events(run_id,event,detail_json,created_at)
                        VALUES (%s,%s,%s,%s)""",
                     (normalized_run_id, "queued", json.dumps({"workflow": workflow}), now),
                 )
+            return bool(inserted)
 
     def prepare_qstash_dispatch(self, run_id: str, payload: dict[str, Any]) -> int:
         """Prepare a new generation of a plain QStash message for this run."""
