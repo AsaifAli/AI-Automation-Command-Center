@@ -56,12 +56,14 @@ def test_gateway_status_contract_accepts_flowpilot_delegated_session(monkeypatch
             "project": "flowpilot",
             "session_project": "portfolio",
             "expires_at": 1700,
+            "owner_scope": "a" * 64,
         },
     )
 
     remaining = api_module.verify_flowpilot_gateway_session("gateway-bearer")
 
     assert remaining == 698
+    assert remaining.owner_scope == "a" * 64
     assert observed["url"] == "https://gateway.example/v1/demo/session/status"
     assert observed["headers"] == {"Authorization": "Bearer gateway-bearer"}
 
@@ -98,3 +100,22 @@ def test_gateway_status_rejects_non_portfolio_origin_session(monkeypatch):
         api_module.verify_flowpilot_gateway_session("gateway-bearer")
 
     assert exc_info.value.status_code == 403
+
+
+
+@pytest.mark.parametrize("owner_scope", [None, "", "not-a-scope", "A" * 64, "a" * 63])
+def test_gateway_status_rejects_missing_or_malformed_owner_scope(monkeypatch, owner_scope):
+    payload = {
+        "active": True,
+        "project": "flowpilot",
+        "session_project": "portfolio",
+        "expires_at": 1700,
+    }
+    if owner_scope is not None:
+        payload["owner_scope"] = owner_scope
+    _install_status_response(monkeypatch, payload)
+
+    with pytest.raises(HTTPException) as exc_info:
+        api_module.verify_flowpilot_gateway_session("gateway-bearer")
+
+    assert exc_info.value.status_code == 502
