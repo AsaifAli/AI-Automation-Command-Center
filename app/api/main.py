@@ -247,10 +247,14 @@ def verify_flowpilot_gateway_session(gateway_token: str) -> GatewaySessionLifeti
         or len(owner_scope) != 64
         or any(char not in "0123456789abcdef" for char in owner_scope)
     ):
-        # Compatibility for Gateway sessions minted before optional Supabase
-        # identity scopes shipped. A session token still receives an isolated
-        # scope; a missing claim never falls back to a shared project scope.
-        owner_scope = hashlib.sha256(gateway_token.encode("utf-8")).hexdigest()
+        # The Gateway is authoritative for identity. Do not silently derive a
+        # substitute tenant from a bearer when its status contract is invalid:
+        # that would split one workspace into a different owner and conceal a
+        # cross-service contract regression.
+        raise HTTPException(
+            status_code=502,
+            detail="Gateway session verification returned an invalid owner scope.",
+        )
     return GatewaySessionLifetime(remaining_seconds, owner_scope)
 
 
@@ -265,9 +269,7 @@ def resolve_api_principal(
     token = (gateway_token or "").strip()
     if token:
         lifetime = verify_flowpilot_gateway_session(token)
-        owner_scope = getattr(lifetime, "owner_scope", None)
-        if not isinstance(owner_scope, str) or not owner_scope:
-            owner_scope = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        owner_scope = lifetime.owner_scope
         principal = Principal(
             subject="Verified FlowPilot workspace session",
             role="workspace_owner",
