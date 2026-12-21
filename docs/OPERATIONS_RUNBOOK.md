@@ -23,6 +23,22 @@ Do not use a successful liveness probe as proof that the queue, database, LLM pr
 
 Startup reconciliation reads queued records oldest-first (up to 10,000 candidates) rather than scanning the latest mixed terminal/run history. It reuses the persisted dispatch generation and envelope. Recovery remains intentionally bounded; inspect the startup recovery log for the reported recovered/failed/skipped counts and investigate a candidate count that reaches the 10,000 cap.
 
+## QStash delivery reconciliation
+
+QStash publishes are configured with `Upstash-Retries: 0` to avoid automatic duplicate workflow execution, a bounded 14-minute delivery timeout, and a signed failure callback with two callback retries. A confirmed delivery failure is persisted as a terminal FlowPilot run state.
+
+A claimed QStash run that remains `running` is not automatically replayed at API startup. The QStash message-detail endpoint only exposes messages while they are still pending/retrying; messages are removed shortly after delivery. A missing message-detail record therefore does not prove that the workflow did not execute. See the [QStash Get a Message documentation](https://upstash.com/docs/qstash/api-reference/messages/get-a-message).
+
+For a run that remains `running` after the callback window:
+
+1. Record the run ID, QStash message ID, current dispatch generation and UTC timestamps.
+2. Inspect the QStash Console Logs for that message ID and confirm whether the delivery was delivered, failed or cancelled.
+3. Compare the API logs and persisted run events for the same run ID. Do not replay a workflow if its delivery may have reached the worker or its external side effect may already have occurred.
+4. If the QStash delivery is confirmed failed and the callback did not persist the terminal state, reconcile it through the reviewed operator/database procedure. Do not use the run-create endpoint with a new idempotency key as a substitute.
+5. Record the final terminal state and the evidence used to establish it.
+
+This remains an operator-controlled reconciliation path, not an automated guarantee. Keep the run marked active/under review until the delivery evidence is sufficient; do not infer success or failure from a missing QStash message-detail response alone.
+
 ## Provider outage and structured content validation
 
 - Check provider status and LiteLLM/Gateway health.
