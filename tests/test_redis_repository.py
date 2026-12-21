@@ -225,3 +225,23 @@ def test_redis_idempotent_run_is_owner_scoped(redis_repository):
     repo.ensure_pending_run(run_id, "competitor", "owner-a", request_fingerprint="a" * 64)
     with pytest.raises(ValueError, match="scope does not match"):
         repo.ensure_pending_run(run_id, "competitor", "owner-b", request_fingerprint="a" * 64)
+
+
+
+def test_redis_idempotent_creation_is_atomic_under_concurrent_retries(redis_repository):
+    from concurrent.futures import ThreadPoolExecutor
+
+    repo, _client = redis_repository
+    run_id = "77777777-7777-4777-8777-777777777777"
+
+    def create_once(_):
+        return repo.ensure_pending_run(
+            run_id, "competitor", "owner-a", request_fingerprint="f" * 64
+        )
+
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        outcomes = list(executor.map(create_once, range(8)))
+
+    assert outcomes.count(True) == 1
+    assert outcomes.count(False) == 7
+    assert len(Repository(repo.settings).list_runs(owner_id="owner-a")) == 1

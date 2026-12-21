@@ -67,11 +67,14 @@ class FakeRepo:
         self.rq_dispatch = None
         return self.run["run_id"]
 
-    def ensure_pending_run(self, run_id, workflow, owner_id):
+    def ensure_pending_run(self, run_id, workflow, owner_id, request_fingerprint=None):
         if self.run and self.run["run_id"] == run_id:
             if self.run["workflow"] != workflow or self.run["owner_id"] != owner_id:
                 raise ValueError("Workflow run scope does not match the existing run.")
-            return
+            if self.request_fingerprint != request_fingerprint:
+                raise ValueError("Idempotency key was already used with a different request payload.")
+            return False
+        self.request_fingerprint = request_fingerprint
         self.run = {
             "run_id": run_id,
             "owner_id": owner_id,
@@ -87,6 +90,7 @@ class FakeRepo:
         }
         self.dispatch = None
         self.rq_dispatch = None
+        return True
 
     def prepare_qstash_dispatch(self, run_id, payload):
         if not self.run or self.run["run_id"] != run_id or self.run["status"] != "queued":
@@ -313,7 +317,12 @@ class FakeQueue:
 
     def enqueue(self, *args, **kwargs):
         type(self).last_enqueue = {"args": args, "kwargs": dict(kwargs)}
-        return SimpleNamespace(id=kwargs.get("job_id"))
+        return SimpleNamespace(id=kwargs.get("job_id"), get_status=lambda refresh=True: "queued")
+
+    def fetch_job(self, job_id):
+        if type(self).last_enqueue and type(self).last_enqueue["kwargs"].get("job_id") == job_id:
+            return SimpleNamespace(get_status=lambda refresh=True: "queued")
+        return None
 
 
 api_module.repo = FakeRepo()
@@ -1225,3 +1234,62 @@ def test_explicit_cost_estimate_is_preserved():
     })
     assert normalized["estimated_cost_usd"] == 0.0125
     assert normalized["cost_estimate_available"] is True
+
+
+
+def test_run_creation_with_same_idempotency_key_enqueues_only_once(monkeypatch):
+    fake_repo = FakeRepo()
+    monkeypatch.setattr(api_module, "repo", fake_repo)
+    monkeypatch.setattr(api_module, "queue", lambda: FakeQueue())
+    monkeypatch.setattr(api_module.settings, "qstash_workflow_enabled", False)
+    monkeypatch.setattr(api_module.settings, "inline_execution", False)
+    monkeypatch.setattr(api_module.settings, "database_url", "postgresql://test")
+    monkeypatch.setattr(api_module.settings, "redis_state_enabled", False)
+    FakeQueue.last_enqueue = None
+
+    headers = {"Idempotency-Key": "request-12345678"}
+    payload = {"workflow": "competitor", "payload": {"competitors": ["AI"]}}
+    first = client.post("/api/v1/runs", headers=headers, json=payload)
+    first_enqueue = FakeQueue.last_enqueue
+    second = client.post("/api/v1/runs", headers=headers, json=payload)
+
+    assert first.status_code == 202
+    assert second.status_code == 202
+    assert second.json()["run_id"] == first.json()["run_id"]
+    assert first_enqueue is not None
+    assert FakeQueue.last_enqueue is first_enqueue
+
+
+def test_run_creation_rejects_reusing_idempotency_key_with_changed_payload(monkeypatch):
+    fake_repo = FakeRepo()
+    monkeypatch.setattr(api_module, "repo", fake_repo)
+    monkeypatch.setattr(api_module, "queue", lambda: FakeQueue())
+    monkeypatch.setattr(api_module.settings, "qstash_workflow_enabled", False)
+    monkeypatch.setattr(api_module.settings, "inline_execution", False)
+    monkeypatch.setattr(api_module.settings, "database_url", "postgresql://test")
+    monkeypatch.setattr(api_module.settings, "redis_state_enabled", False)
+    FakeQueue.last_enqueue = None
+
+    headers = {"Idempotency-Key": "request-87654321"}
+    first = client.post(
+        "/api/v1/runs",
+        headers=headers,
+        json={"workflow": "competitor", "payload": {"competitors": ["AI"]}},
+    )
+    second = client.post(
+        "/api/v1/runs",
+        headers=headers,
+        json={"workflow": "competitor", "payload": {"competitors": ["Security"]}},
+    )
+
+    assert first.status_code == 202
+    assert second.status_code == 409
+
+
+def test_run_creation_rejects_malformed_idempotency_key():
+    response = client.post(
+        "/api/v1/runs",
+        headers={"Idempotency-Key": "bad key"},
+        json={"workflow": "competitor", "payload": {"competitors": ["AI"]}},
+    )
+    assert response.status_code == 400
