@@ -1293,3 +1293,17 @@ def test_run_creation_rejects_malformed_idempotency_key():
         json={"workflow": "competitor", "payload": {"competitors": ["AI"]}},
     )
     assert response.status_code == 400
+
+
+def test_request_id_is_validated_before_logging_and_response_echo():
+    valid_id = "flowpilot.trace-123"
+    valid = client.get("/health", headers={"X-Request-ID": valid_id})
+    assert valid.status_code == 200
+    assert valid.headers["x-request-id"] == valid_id
+
+    malformed = client.get("/health", headers={"X-Request-ID": "bad id with spaces"})
+    generated_id = malformed.headers["x-request-id"]
+    assert malformed.status_code == 200
+    assert generated_id != "bad id with spaces"
+    assert 8 <= len(generated_id) <= 100
+    assert all(char.isalnum() or char in "._-" for char in generated_id)
