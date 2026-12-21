@@ -27,6 +27,17 @@ Current code-level controls verified in source and regression coverage:
 
 These are repository/CI results, not live Render acceptance.
 
+## Cross-service trust contract update — 22 December 2026
+
+Current FlowPilot main code/test head: 3c2692a9df24c9be79ad84ee713ad448cd259814.
+CI: [run 50886163116](https://github.com/AsaifAli/AI-Automation-Command-Center/actions/runs/50886163116) — **passed**.
+
+- FlowPilot now requires a 64-character lowercase hexadecimal `owner_scope` in the Gateway status response. Missing or malformed scope returns a gateway-contract error; the API no longer derives a substitute tenant from the bearer token.
+- Regression coverage checks missing, malformed, uppercase and short scopes, and existing RBAC fixtures now carry the authoritative scope.
+- The Studio proxy integration was updated in the companion website repository: validated `Idempotency-Key` is forwarded only for FlowPilot `POST /api/v1/runs`; the same request correlation value is forwarded as `X-Request-ID` and `X-Correlation-ID`. See the Frontend Foundation `docs/SESSION-CONTRACT.md` for the browser/BFF contract.
+
+This does not change the existing external gates for production BYOK execution, persistent worker recovery, restore drills, or hosted monitoring. The Studio repository's own quality job is still subject to runner-startup verification.
+
 ## Remaining production and external acceptance gates
 
 1. **Outbox/dispatch guarantee — PARTIAL:** generation-scoped persisted dispatch plus startup reconciliation closes the primary enqueue crash window, but there is no single database/queue transaction. RQ claimed-job loss is marked for review without replay. QStash claimed deliveries are intentionally not requeued without authoritative remote status. Redis recovery pages through up to 100,000 recent run records to find the oldest up to 10,000 queued/running candidates; investigate `dispatch_recovery_redis_scan_limit_reached` and startup recovery counts before declaring all historical runs reconciled.
