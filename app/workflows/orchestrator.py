@@ -206,12 +206,10 @@ class WorkflowEngine:
             usage.setdefault("prompt_tokens", 0)
             usage.setdefault("completion_tokens", 0)
             usage.setdefault("total_tokens", int(usage.get("prompt_tokens", 0)) + int(usage.get("completion_tokens", 0)))
-            usage.setdefault("estimated_cost_usd", 0.0)
-            usage.setdefault(
-                "cost_estimate_available",
-                not self.llm.settings.demo_mode
-                and not getattr(self.llm, "gateway_session_active", False),
-            )
+            usage.setdefault("estimated_cost_usd", None)
+            usage.setdefault("cost_estimate_available", False)
+            if not usage["cost_estimate_available"]:
+                usage["estimated_cost_usd"] = None
             approval = _approval_request(workflow, output, datetime.now(UTC))
             if approval and status in {"completed", "completed_with_warnings"}:
                 output["approval"] = approval

@@ -49,8 +49,12 @@ def _normalize_usage(usage: Any) -> dict[str, Any] | None:
         "total_tokens",
         int(normalized.get("prompt_tokens", 0)) + int(normalized.get("completion_tokens", 0)),
     )
-    normalized.setdefault("estimated_cost_usd", 0.0)
-    normalized.setdefault("cost_estimate_available", True)
+    # Missing cost metadata means unknown, not free inference. Only an explicit
+    # upstream estimate can be presented as a numeric cost.
+    normalized.setdefault("estimated_cost_usd", None)
+    normalized.setdefault("cost_estimate_available", False)
+    if not normalized["cost_estimate_available"]:
+        normalized["estimated_cost_usd"] = None
     return normalized
 
 

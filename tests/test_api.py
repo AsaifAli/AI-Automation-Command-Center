@@ -1180,3 +1180,48 @@ def test_run_events_endpoint_returns_a_run_scoped_timeline(monkeypatch):
     assert response.status_code == 200
     assert response.json()["run_id"] == run_id
     assert [event["event"] for event in response.json()["events"]] == ["queued", "step_started"]
+
+
+
+def test_legacy_usage_without_cost_provenance_is_not_reported_as_free():
+    from app.storage.repository import _normalize_usage
+
+    normalized = _normalize_usage({
+        "provider": "unknown",
+        "prompt_tokens": 12,
+        "completion_tokens": 8,
+        "total_tokens": 20,
+    })
+    assert normalized["estimated_cost_usd"] is None
+    assert normalized["cost_estimate_available"] is False
+
+
+def test_unavailable_gateway_cost_is_not_persisted_as_zero_dollars():
+    from app.storage.repository import _normalize_usage
+
+    normalized = _normalize_usage({
+        "provider": "portfolio-gateway",
+        "model": "byok-model",
+        "prompt_tokens": 12,
+        "completion_tokens": 8,
+        "total_tokens": 20,
+        "estimated_cost_usd": 0.0,
+        "cost_estimate_available": False,
+    })
+    assert normalized["estimated_cost_usd"] is None
+    assert normalized["cost_estimate_available"] is False
+
+
+def test_explicit_cost_estimate_is_preserved():
+    from app.storage.repository import _normalize_usage
+
+    normalized = _normalize_usage({
+        "provider": "openai",
+        "model": "model-a",
+        "prompt_tokens": 10,
+        "completion_tokens": 5,
+        "estimated_cost_usd": 0.0125,
+        "cost_estimate_available": True,
+    })
+    assert normalized["estimated_cost_usd"] == 0.0125
+    assert normalized["cost_estimate_available"] is True

@@ -33,8 +33,8 @@ class Usage(BaseModel):
     prompt_tokens: int = 0
     completion_tokens: int = 0
     total_tokens: int = 0
-    estimated_cost_usd: float = 0.0
-    cost_estimate_available: bool = True
+    estimated_cost_usd: float | None = None
+    cost_estimate_available: bool = False
 
 
 class WorkflowResult(BaseModel):

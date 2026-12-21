@@ -339,7 +339,7 @@ class LLMProvider:
                                             "prompt_tokens": prompt_tokens,
                                             "completion_tokens": completion_tokens,
                                             "total_tokens": total_tokens,
-                                            "estimated_cost_usd": 0.0 if gateway_token else round(cost, 8),
+                                            "estimated_cost_usd": None if gateway_token else round(cost, 8),
                                             "cost_estimate_available": not bool(gateway_token),
                                         },
                                     }
