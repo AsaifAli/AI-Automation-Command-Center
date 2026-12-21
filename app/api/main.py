@@ -294,7 +294,7 @@ def require_workspace_permission(permission: str):
     return dependency
 
 
-async def recover_pending_dispatches(limit: int = 100) -> dict[str, int]:
+async def recover_pending_dispatches(limit: int = 10000) -> dict[str, int]:
     """Reconcile durable queued runs before workers start, without replaying terminal work."""
     if settings.inline_execution:
         return {"recovered": 0, "failed": 0, "skipped": 0}
@@ -303,16 +303,66 @@ async def recover_pending_dispatches(limit: int = 100) -> dict[str, int]:
     ):
         return {"recovered": 0, "failed": 0, "skipped": 0}
 
-    runs = await asyncio.to_thread(repo.list_queued_runs, limit)
+    runs = await asyncio.to_thread(repo.list_dispatch_recovery_runs, limit)
     recovered = failed = skipped = 0
     for run in runs:
-        if run.get("status") != "queued":
+        run_status = run.get("status")
+        if run_status not in {"queued", "running"}:
             continue
         run_id = str(run.get("run_id") or "")
         dispatch = await asyncio.to_thread(
             repo.get_qstash_dispatch if settings.qstash_workflow_enabled else repo.get_rq_dispatch,
             run_id,
         )
+
+        # QStash owns delivery/visibility for its remote queue. Without a
+        # verified remote delivery status, do not guess that a claimed run is
+        # stale or replay it during API startup.
+        if run_status == "running" and settings.qstash_workflow_enabled:
+            skipped += 1
+            continue
+
+        if run_status == "running":
+            job_id = dispatch.get("job_id") if isinstance(dispatch, dict) else None
+            existing_job = queue().fetch_job(job_id) if isinstance(job_id, str) and job_id else None
+            status_value = None
+            if existing_job is not None:
+                job_status = existing_job.get_status(refresh=True)
+                status_value = str(getattr(job_status, "value", job_status)).lower()
+            if status_value in {"queued", "started", "deferred", "scheduled"}:
+                # The job may still start or be executing. Leave it alone.
+                skipped += 1
+                continue
+
+            failure = {
+                "run_id": run_id,
+                "workflow": run.get("workflow", "unknown"),
+                "status": "failed",
+                "output": {
+                    "error": "The worker's claimed execution outcome could not be confirmed after restart.",
+                    "failure_code": (
+                        "worker_job_missing_after_claim"
+                        if existing_job is None
+                        else "worker_result_unconfirmed"
+                    ),
+                    "recovery": (
+                        "Review worker logs and audit events for possible side effects before creating a new run."
+                    ),
+                },
+                "evidence": [],
+                "duration_ms": 0,
+                "created_at": datetime.now(UTC),
+                "usage": None,
+                "warnings": [
+                    "A claimed RQ execution was not replayed because it may already have performed side effects."
+                ],
+            }
+            if await asyncio.to_thread(repo.fail_run_if_active, failure):
+                failed += 1
+            else:
+                skipped += 1
+            continue
+
         envelope = dispatch.get("payload") if isinstance(dispatch, dict) else None
         generation = dispatch.get("generation") if isinstance(dispatch, dict) else None
         if not isinstance(envelope, dict) or not isinstance(generation, int) or generation < 1:

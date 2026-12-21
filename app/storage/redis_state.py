@@ -585,6 +585,14 @@ class RedisStateStore:
         safe_limit = min(max(int(limit), 1), 100)
         return self._read_runs(limit=safe_limit, owner_id=None if include_all else owner_id)
 
+    def list_dispatch_recovery_runs(self, limit: int = 10000) -> list[dict[str, Any]]:
+        """Read bounded queued/running candidates and prioritize the oldest records."""
+        safe_limit = min(max(int(limit), 1), 10000)
+        runs = self._read_runs(limit=10000)
+        candidates = [run for run in runs if run.get("status") in {"queued", "running"}]
+        candidates.sort(key=lambda item: (str(item.get("created_at") or ""), str(item.get("run_id") or "")))
+        return candidates[:safe_limit]
+
     def list_queued_runs(self, limit: int = 10000) -> list[dict[str, Any]]:
         """Read bounded queued-run candidates and prioritize the oldest records."""
         safe_limit = min(max(int(limit), 1), 10000)

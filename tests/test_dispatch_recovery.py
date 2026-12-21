@@ -9,9 +9,12 @@ class FakeRepo:
         self.dispatches = dispatches
         self.failures = []
 
-    def list_queued_runs(self, limit=10000):
-        queued = [run for run in self.runs if run.get("status") == "queued"]
-        return queued[:limit]
+    def list_dispatch_recovery_runs(self, limit=10000):
+        candidates = [
+            run for run in self.runs
+            if run.get("status") in {"queued", "running"}
+        ]
+        return candidates[:limit]
 
     def get_rq_dispatch(self, run_id):
         return self.dispatches.get(run_id)
@@ -130,3 +133,67 @@ async def test_qstash_recovery_republishes_missing_message_id_with_same_generati
     assert result == {"recovered": 1, "failed": 0, "skipped": 0}
     assert published == [(envelope, run_id, 7)]
     assert repo.dispatches[run_id]["message_id"] == "message-7"
+
+
+@pytest.mark.asyncio
+async def test_rq_recovery_marks_claimed_run_failed_when_job_is_missing_without_replay(monkeypatch):
+    run_id = "55555555-5555-4555-8555-555555555555"
+    envelope = {"run_id": run_id, "workflow": "competitor", "payload": {}}
+    repo = FakeRepo([{"run_id": run_id, "status": "running", "workflow": "competitor"}], {
+        run_id: {"payload": envelope, "job_id": "expired-job", "generation": 3, "status": "running"},
+    })
+    enqueued = []
+    monkeypatch.setattr(main, "repo", repo)
+    monkeypatch.setattr(main, "queue", lambda: FakeQueue())
+    monkeypatch.setattr(main, "_enqueue_rq_dispatch", lambda *args: enqueued.append(args))
+    monkeypatch.setattr(main.settings, "qstash_workflow_enabled", False)
+    monkeypatch.setattr(main.settings, "inline_execution", False)
+    monkeypatch.setattr(main.settings, "database_url", "postgresql://test")
+    monkeypatch.setattr(main.settings, "redis_state_enabled", False)
+
+    result = await main.recover_pending_dispatches()
+
+    assert result == {"recovered": 0, "failed": 1, "skipped": 0}
+    assert repo.failures[0]["output"]["failure_code"] == "worker_job_missing_after_claim"
+    assert enqueued == []
+
+
+@pytest.mark.asyncio
+async def test_rq_recovery_leaves_still_started_claimed_job_untouched(monkeypatch):
+    run_id = "66666666-6666-4666-8666-666666666666"
+    envelope = {"run_id": run_id, "workflow": "competitor", "payload": {}}
+    repo = FakeRepo([{"run_id": run_id, "status": "running", "workflow": "competitor"}], {
+        run_id: {"payload": envelope, "job_id": "started-job", "generation": 2, "status": "running"},
+    })
+    enqueued = []
+    monkeypatch.setattr(main, "repo", repo)
+    monkeypatch.setattr(main, "queue", lambda: FakeQueue({"started-job": FakeJob("started")}))
+    monkeypatch.setattr(main, "_enqueue_rq_dispatch", lambda *args: enqueued.append(args))
+    monkeypatch.setattr(main.settings, "qstash_workflow_enabled", False)
+    monkeypatch.setattr(main.settings, "inline_execution", False)
+    monkeypatch.setattr(main.settings, "database_url", "postgresql://test")
+    monkeypatch.setattr(main.settings, "redis_state_enabled", False)
+
+    result = await main.recover_pending_dispatches()
+
+    assert result == {"recovered": 0, "failed": 0, "skipped": 1}
+    assert repo.failures == []
+    assert enqueued == []
+
+
+@pytest.mark.asyncio
+async def test_qstash_recovery_does_not_guess_about_claimed_remote_delivery(monkeypatch):
+    run_id = "77777777-7777-4777-8777-777777777777"
+    repo = FakeRepo([{"run_id": run_id, "status": "running", "workflow": "competitor"}], {
+        run_id: {"payload": {"run_id": run_id}, "message_id": "qstash-message", "generation": 1, "status": "running"},
+    })
+    monkeypatch.setattr(main, "repo", repo)
+    monkeypatch.setattr(main.settings, "qstash_workflow_enabled", True)
+    monkeypatch.setattr(main.settings, "inline_execution", False)
+    monkeypatch.setattr(main.settings, "database_url", "postgresql://test")
+    monkeypatch.setattr(main.settings, "redis_state_enabled", False)
+
+    result = await main.recover_pending_dispatches()
+
+    assert result == {"recovered": 0, "failed": 0, "skipped": 1}
+    assert repo.failures == []

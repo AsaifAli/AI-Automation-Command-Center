@@ -257,3 +257,16 @@ def test_redis_list_queued_runs_returns_only_queued_records_oldest_first(redis_r
 
     queued = repo.list_queued_runs()
     assert [run["run_id"] for run in queued] == [newer]
+
+
+def test_redis_list_dispatch_recovery_runs_includes_queued_and_running_only_oldest_first(redis_repository):
+    repo, _client = redis_repository
+    queued = repo.create_pending_run("competitor", owner_id="owner-a")
+    running = repo.create_pending_run("content", owner_id="owner-b")
+    repo.mark_running(running)
+    terminal = repo.create_pending_run("outreach", owner_id="owner-a")
+    repo.save_result(_completed(terminal))
+
+    candidates = repo.list_dispatch_recovery_runs()
+    assert [run["run_id"] for run in candidates] == [queued, running]
+    assert all(run["status"] in {"queued", "running"} for run in candidates)
