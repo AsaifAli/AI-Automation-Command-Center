@@ -293,8 +293,146 @@ def require_workspace_permission(permission: str):
     return dependency
 
 
+async def recover_pending_dispatches(limit: int = 100) -> dict[str, int]:
+    """Reconcile durable queued runs before workers start, without replaying terminal work."""
+    if settings.inline_execution:
+        return {"recovered": 0, "failed": 0, "skipped": 0}
+    if not settings.qstash_workflow_enabled and not (
+        settings.database_url.strip() or settings.redis_state_enabled
+    ):
+        return {"recovered": 0, "failed": 0, "skipped": 0}
+
+    runs = await asyncio.to_thread(repo.list_runs, limit, include_all=True)
+    recovered = failed = skipped = 0
+    for run in runs:
+        if run.get("status") != "queued":
+            continue
+        run_id = str(run.get("run_id") or "")
+        dispatch = await asyncio.to_thread(
+            repo.get_qstash_dispatch if settings.qstash_workflow_enabled else repo.get_rq_dispatch,
+            run_id,
+        )
+        envelope = dispatch.get("payload") if isinstance(dispatch, dict) else None
+        generation = dispatch.get("generation") if isinstance(dispatch, dict) else None
+        if not isinstance(envelope, dict) or not isinstance(generation, int) or generation < 1:
+            failure = {
+                "run_id": run_id,
+                "workflow": run.get("workflow", "unknown"),
+                "status": "failed",
+                "output": {
+                    "error": "Workflow dispatch metadata is missing after service restart.",
+                    "failure_code": "dispatch_envelope_missing",
+                    "recovery": "Submit the workflow again; no execution payload was durably recorded.",
+                },
+                "evidence": [],
+                "duration_ms": 0,
+                "created_at": datetime.now(UTC),
+                "usage": None,
+                "warnings": ["Queued run could not be recovered because its dispatch envelope was absent."],
+            }
+            if await asyncio.to_thread(repo.fail_run_if_active, failure):
+                failed += 1
+            else:
+                skipped += 1
+            continue
+
+        if settings.qstash_workflow_enabled:
+            if dispatch.get("message_id"):
+                skipped += 1
+                continue
+            try:
+                message_id = await _publish_qstash_message(envelope, run_id, generation)
+                await asyncio.to_thread(repo.set_qstash_message_id, run_id, generation, message_id)
+                recovered += 1
+            except Exception:
+                logger.exception("qstash_dispatch_recovery_failed run_id=%s generation=%s", run_id, generation)
+                failure = {
+                    "run_id": run_id,
+                    "workflow": run.get("workflow", "unknown"),
+                    "status": "failed",
+                    "output": {
+                        "error": "Workflow dispatch could not be recovered after service restart.",
+                        "failure_code": "qstash_dispatch_recovery_failed",
+                        "recovery": "Check QStash connectivity and submit the workflow again.",
+                    },
+                    "evidence": [],
+                    "duration_ms": 0,
+                    "created_at": datetime.now(UTC),
+                    "usage": None,
+                    "warnings": ["QStash recovery did not accept the persisted dispatch envelope."],
+                }
+                if await asyncio.to_thread(repo.fail_run_if_active, failure):
+                    failed += 1
+                else:
+                    skipped += 1
+            continue
+
+        job_id = dispatch.get("job_id")
+        existing_job = queue().fetch_job(job_id) if isinstance(job_id, str) and job_id else None
+        if existing_job is not None:
+            job_status = existing_job.get_status(refresh=True)
+            status_value = str(getattr(job_status, "value", job_status)).lower()
+            if status_value in {"queued", "started", "deferred", "scheduled"}:
+                skipped += 1
+                continue
+            failure = {
+                "run_id": run_id,
+                "workflow": run.get("workflow", "unknown"),
+                "status": "failed",
+                "output": {
+                    "error": "The queued worker job reached a terminal state before the run was recorded.",
+                    "failure_code": "worker_job_terminal_before_run_update",
+                    "recovery": "Review the worker failure and submit a new workflow.",
+                },
+                "evidence": [],
+                "duration_ms": 0,
+                "created_at": datetime.now(UTC),
+                "usage": None,
+                "warnings": ["Recovery did not replay a terminal RQ job because it may have produced side effects."],
+            }
+            if await asyncio.to_thread(repo.fail_run_if_active, failure):
+                failed += 1
+            else:
+                skipped += 1
+            continue
+
+        try:
+            _enqueue_rq_dispatch(envelope, generation)
+            recovered += 1
+        except Exception:
+            logger.exception("rq_dispatch_recovery_failed run_id=%s generation=%s", run_id, generation)
+            failure = {
+                "run_id": run_id,
+                "workflow": run.get("workflow", "unknown"),
+                "status": "failed",
+                "output": {
+                    "error": "Workflow dispatch could not be recovered after service restart.",
+                    "failure_code": "rq_dispatch_recovery_failed",
+                    "recovery": "Check Redis and worker availability, then submit the workflow again.",
+                },
+                "evidence": [],
+                "duration_ms": 0,
+                "created_at": datetime.now(UTC),
+                "usage": None,
+                "warnings": ["RQ recovery could not enqueue the persisted dispatch envelope."],
+            }
+            if await asyncio.to_thread(repo.fail_run_if_active, failure):
+                failed += 1
+            else:
+                skipped += 1
+
+    if recovered or failed:
+        logger.warning(
+            "queued_dispatch_recovery_complete recovered=%s failed=%s skipped=%s",
+            recovered,
+            failed,
+            skipped,
+        )
+    return {"recovered": recovered, "failed": failed, "skipped": skipped}
+
+
 @app.on_event("startup")
-def startup() -> None:
+async def startup() -> None:
     global embedded_rq_worker
 
     if settings.database_url.strip() or settings.redis_state_enabled:
@@ -303,6 +441,7 @@ def startup() -> None:
         logger.warning("database persistence disabled; using ephemeral in-memory state")
 
     LLMProvider(settings)
+    await recover_pending_dispatches()
 
     # Fork the isolated worker before configuring the API process' telemetry
     # exporter threads. The child configures its own exporter after the fork.
