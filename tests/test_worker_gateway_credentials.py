@@ -214,3 +214,62 @@ def test_worker_consumes_credential_reference_and_clears_context(monkeypatch):
     assert observed["active_token_during_run"] == "one-time-bearer-value"
     assert result["status"] == "completed"
     assert get_llm_gateway_token() == ""
+
+
+def test_worker_passes_request_correlation_to_workflow_engine(monkeypatch):
+    observed = {}
+
+    class FakeRepo:
+        def __init__(self, settings):
+            pass
+
+        def mark_running(self, run_id):
+            return True
+
+        def append_run_event(self, run_id, event, detail):
+            return None
+
+        def save_paused_result(self, run_id, result):
+            return False
+
+        def save_result(self, result):
+            observed["saved"] = result
+
+    class FakeEngine:
+        def __init__(self, llm):
+            pass
+
+        def run(self, workflow, payload, run_id=None, on_event=None, request_id=None):
+            observed["request_id"] = request_id
+            return {
+                "run_id": run_id,
+                "request_id": request_id,
+                "workflow": workflow,
+                "status": "completed",
+                "output": {},
+                "evidence": [],
+                "duration_ms": 1,
+                "created_at": "2026-12-22T00:00:00+00:00",
+                "usage": None,
+                "warnings": [],
+            }
+
+    settings = SimpleNamespace(
+        gateway_job_credential_encryption_key="",
+        gateway_job_credential_ttl_seconds=900,
+    )
+    monkeypatch.setattr(jobs_module, "get_settings", lambda: settings)
+    monkeypatch.setattr(jobs_module, "Repository", FakeRepo)
+    monkeypatch.setattr(jobs_module, "WorkflowEngine", FakeEngine)
+    monkeypatch.setattr(jobs_module, "LLMProvider", lambda settings: object())
+
+    result = jobs_module.execute_run(
+        "run-request-correlation",
+        "competitor",
+        {"competitors": ["AI"]},
+        request_id="studio-request-0123456789",
+    )
+
+    assert observed["request_id"] == "studio-request-0123456789"
+    assert result["request_id"] == "studio-request-0123456789"
+    assert observed["saved"]["request_id"] == "studio-request-0123456789"
