@@ -492,9 +492,10 @@ def test_inline_gateway_token_is_request_scoped_and_not_persisted(monkeypatch):
     monkeypatch.setattr(api_module, "repo", fake_repo)
     observed = {}
 
-    def fake_execute_run(run_id, workflow, payload, *, use_request_context=False):
+    def fake_execute_run(run_id, workflow, payload, *, use_request_context=False, request_id=None):
         observed["token_during_execution"] = get_llm_gateway_token()
         observed["use_request_context"] = use_request_context
+        observed["request_id"] = request_id
         return {"run_id": run_id, "workflow": workflow, "status": "completed"}
 
     monkeypatch.setattr(api_module, "execute_run", fake_execute_run)
@@ -511,6 +512,7 @@ def test_inline_gateway_token_is_request_scoped_and_not_persisted(monkeypatch):
     assert response.status_code == 202
     assert observed["token_during_execution"] == token
     assert observed["use_request_context"] is True
+    assert isinstance(observed["request_id"], str) and len(observed["request_id"]) >= 8
     assert token not in repr(fake_repo.runs)
 
 
@@ -547,7 +549,7 @@ def test_non_byoK_role_keys_share_the_private_control_plane_owner(monkeypatch):
     fake_repo = FakeRepo()
     monkeypatch.setattr(api_module, "repo", fake_repo)
 
-    def finish_inline(run_id, workflow, payload, gateway_token=""):
+    def finish_inline(run_id, workflow, payload, gateway_token="", request_id=None):
         fake_repo.runs[run_id]["status"] = "completed"
 
     monkeypatch.setattr(api_module, "_execute_inline_background", finish_inline)
