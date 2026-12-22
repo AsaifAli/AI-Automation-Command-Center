@@ -135,12 +135,16 @@ def execute_run(
         if legacy_token:
             logger.warning("legacy_gateway_token_ignored run_id=%s", run_id)
 
+        engine_kwargs = {
+            "run_id": run_id,
+            "on_event": lambda event, detail: repo.append_run_event(run_id, event, detail),
+        }
+        if request_id is not None:
+            engine_kwargs["request_id"] = request_id
         result = WorkflowEngine(LLMProvider(settings)).run(
             workflow,
             safe_payload,
-            run_id=run_id,
-            on_event=lambda event, detail: repo.append_run_event(run_id, event, detail),
-            request_id=request_id,
+            **engine_kwargs,
         )
         result["run_id"] = run_id
         if persist_success and not repo.save_paused_result(run_id, result):
