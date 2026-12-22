@@ -187,3 +187,22 @@ def test_evaluation_report_uses_same_project_token_and_fails_open():
     assert kwargs["json"]["event_type"] == "evaluation.completed"
     assert kwargs["json"]["metrics"]["runtime.step_coverage"] == 1.0
     assert kwargs["timeout"] == 1.5
+
+
+
+def test_runtime_events_keep_studio_request_correlation_separate_from_run_id():
+    from app.integrations.evaluation_harness import build_flowpilot_evaluation_event
+
+    result = sample_result()
+    result["request_id"] = "studio-request-0123456789"
+
+    run_event = build_flowpilot_event(result)
+    evaluation_event = build_flowpilot_evaluation_event(
+        result,
+        completed_steps=["execute", "validate"],
+    )
+
+    assert run_event["event_id"] == result["run_id"]
+    assert evaluation_event["event_id"] != result["run_id"]
+    assert run_event["request_id"] == "studio-request-0123456789"
+    assert evaluation_event["request_id"] == "studio-request-0123456789"
