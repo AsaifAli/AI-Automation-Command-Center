@@ -68,13 +68,21 @@ def build_flowpilot_event(result: dict[str, Any]) -> dict[str, Any]:
     workflow = str(result.get("workflow", "unknown")).strip()[:80] or "unknown"
     duration_ms = _safe_int(result.get("duration_ms"))
 
+    incoming_request_id = result.get("request_id")
+    request_id = (
+        incoming_request_id
+        if isinstance(incoming_request_id, str)
+        and 8 <= len(incoming_request_id) <= 100
+        and all(char.isalnum() or char in "._-" for char in incoming_request_id)
+        else run_id[:100]
+    )
     event: dict[str, Any] = {
         "event_id": run_id,
         "project": "flowpilot",
         "event_type": "run.failed" if event_status == "failed" else "run.completed",
         "status": event_status,
         "workflow": workflow,
-        "request_id": run_id[:100],
+        "request_id": request_id,
         "metrics": metrics,
     }
     if duration_ms is not None:
@@ -235,13 +243,21 @@ def build_flowpilot_evaluation_event(
     )[:120] or None
 
     digest = hashlib.sha256(run_id.encode("utf-8")).hexdigest()[:32]
+    incoming_request_id = result.get("request_id")
+    request_id = (
+        incoming_request_id
+        if isinstance(incoming_request_id, str)
+        and 8 <= len(incoming_request_id) <= 100
+        and all(char.isalnum() or char in "._-" for char in incoming_request_id)
+        else run_id[:100]
+    )
     event: dict[str, Any] = {
         "event_id": "eval-" + digest,
         "project": "flowpilot",
         "event_type": "evaluation.completed",
         "status": "success",
         "workflow": workflow,
-        "request_id": run_id[:100],
+        "request_id": request_id,
         "metrics": metrics,
     }
     if model_label:
