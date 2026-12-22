@@ -63,6 +63,7 @@ def execute_run(
     gateway_token_ttl_seconds: int | None = None,
     rq_generation: int | None = None,
     rq_job_id: str | None = None,
+    request_id: str | None = None,
     persist_success: bool = True,
     persist_failure: bool = True,
 ) -> dict:
@@ -89,6 +90,7 @@ def execute_run(
             current = repo.get_run(run_id)
             return {
                 "run_id": run_id,
+                "request_id": request_id,
                 "workflow": workflow,
                 "status": (current or {}).get("status", "missing"),
                 "output": (current or {}).get("output", {}),
@@ -138,6 +140,7 @@ def execute_run(
             safe_payload,
             run_id=run_id,
             on_event=lambda event, detail: repo.append_run_event(run_id, event, detail),
+            request_id=request_id,
         )
         result["run_id"] = run_id
         if persist_success and not repo.save_paused_result(run_id, result):
@@ -148,6 +151,7 @@ def execute_run(
         logger.exception("worker_execution_failed run_id=%s", run_id)
         result = {
             "run_id": run_id,
+            "request_id": request_id,
             "workflow": workflow,
             "status": "failed",
             "output": {
