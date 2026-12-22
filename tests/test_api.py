@@ -1307,3 +1307,38 @@ def test_request_id_is_validated_before_logging_and_response_echo():
     assert generated_id != "bad id with spaces"
     assert 8 <= len(generated_id) <= 100
     assert all(char.isalnum() or char in "._-" for char in generated_id)
+
+
+
+def test_run_creation_forwards_validated_request_id_to_rq_job(monkeypatch):
+    fake_repo = FakeRepo()
+    monkeypatch.setattr(api_module, "repo", fake_repo)
+    monkeypatch.setattr(api_module, "queue", lambda: FakeQueue())
+    monkeypatch.setattr(api_module.settings, "qstash_workflow_enabled", False)
+    monkeypatch.setattr(api_module.settings, "inline_execution", False)
+    monkeypatch.setattr(api_module.settings, "database_url", "postgresql://test")
+    monkeypatch.setattr(api_module.settings, "redis_state_enabled", False)
+    FakeQueue.last_enqueue = None
+
+    request_id = "studio-request-0123456789"
+    response = client.post(
+        "/api/v1/runs",
+        headers={"X-Request-ID": request_id},
+        json={"workflow": "competitor", "payload": {"competitors": ["AI"]}},
+    )
+
+    assert response.status_code == 202
+    assert response.headers["x-request-id"] == request_id
+    assert FakeQueue.last_enqueue is not None
+    assert FakeQueue.last_enqueue["kwargs"]["request_id"] == request_id
+
+
+def test_qstash_envelope_preserves_validated_request_correlation():
+    envelope = {
+        **_qstash_envelope(),
+        "request_id": "studio-request-0123456789",
+    }
+    assert api_module._validate_qstash_payload(envelope)["request_id"] == "studio-request-0123456789"
+
+    with pytest.raises(ValueError, match="request correlation"):
+        api_module._validate_qstash_payload({**envelope, "request_id": "invalid id"})
