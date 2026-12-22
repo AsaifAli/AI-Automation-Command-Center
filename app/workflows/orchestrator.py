@@ -169,6 +169,7 @@ class WorkflowEngine:
     def run(
         self, workflow: str, payload: dict[str, Any], run_id: str | None = None,
         on_event: Callable[[str, dict[str, Any]], None] | None = None,
+        request_id: str | None = None,
     ) -> dict[str, Any]:
         started = time.perf_counter()
         run_id = run_id or str(uuid.uuid4())
@@ -269,6 +270,7 @@ class WorkflowEngine:
         }]
         result = {
             "run_id": run_id,
+            "request_id": request_id,
             "workflow": workflow,
             "status": status,
             "output": output,
