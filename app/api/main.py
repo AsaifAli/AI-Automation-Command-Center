@@ -531,6 +531,7 @@ async def request_context(request: Request, call_next):
         and re.fullmatch(r"[A-Za-z0-9._-]+", candidate_request_id)
         else str(uuid.uuid4())
     )
+    request.state.request_id = request_id
 
     is_write_api = (
         request.method in {"POST", "PUT", "PATCH", "DELETE"}
@@ -782,6 +783,7 @@ def _execute_inline_background(
     workflow: str,
     payload: dict,
     gateway_token: str = "",
+    request_id: str | None = None,
 ) -> None:
     """Run a demo workflow after returning its run reference to the UI.
 
@@ -796,6 +798,7 @@ def _execute_inline_background(
             workflow,
             payload,
             use_request_context=True,
+            request_id=request_id,
         )
     except Exception:  # noqa: BLE001 - deliberate isolation boundary for an in-process background task
         # execute_run normally stores a failed result before re-raising. Do not
@@ -830,6 +833,14 @@ def _validate_qstash_payload(raw_payload: object) -> dict:
     if not isinstance(generation, int) or isinstance(generation, bool) or generation < 1:
         raise ValueError("QStash dispatch generation is invalid.")
 
+    request_id = raw_payload.get("request_id")
+    if request_id is not None and (
+        not isinstance(request_id, str)
+        or not 8 <= len(request_id) <= 100
+        or re.fullmatch(r"[A-Za-z0-9._-]+", request_id) is None
+    ):
+        raise ValueError("Workflow request correlation ID is invalid.")
+
     encrypted_value = raw_payload.get("gateway_token_ciphertext")
     encrypted_token = None
     ttl_seconds = None
@@ -852,6 +863,7 @@ def _validate_qstash_payload(raw_payload: object) -> dict:
         "payload": payload,
         "owner_id": owner_id,
         "dispatch_generation": generation,
+        "request_id": request_id,
         "encrypted_gateway_token": encrypted_token,
         "gateway_token_ttl_seconds": ttl_seconds,
     }
@@ -1012,6 +1024,9 @@ def _enqueue_rq_dispatch(envelope: dict, generation: int) -> str:
     credential_id = envelope.get("gateway_credential_id")
     if credential_id:
         enqueue_kwargs["gateway_credential_id"] = credential_id
+    request_id = envelope.get("request_id")
+    if isinstance(request_id, str):
+        enqueue_kwargs["request_id"] = request_id
 
     queue().enqueue(
         execute_run,
@@ -1108,6 +1123,7 @@ async def execute_qstash_message(request: Request):
             data["payload"],
             encrypted_gateway_token=data["encrypted_gateway_token"],
             gateway_token_ttl_seconds=data["gateway_token_ttl_seconds"],
+            request_id=data["request_id"],
             persist_success=False,
             persist_failure=False,
         )
@@ -1204,6 +1220,7 @@ async def record_qstash_failure(request: Request):
 async def run_workflow(
     request: RunRequest,
     background_tasks: BackgroundTasks,
+    http_request: Request,
     llm_gateway_token: str = Header(
         default="",
         alias="X-LLM-Gateway-Token",
@@ -1213,6 +1230,14 @@ async def run_workflow(
     ),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ):
+    request_id = getattr(http_request.state, "request_id", None)
+    if (
+        not isinstance(request_id, str)
+        or not 8 <= len(request_id) <= 100
+        or re.fullmatch(r"[A-Za-z0-9._-]+", request_id) is None
+    ):
+        request_id = str(uuid.uuid4())
+
     gateway_token = (llm_gateway_token or "").strip()
     encrypted_gateway_token: bytes | None = None
     gateway_session_remaining: int | None = None
@@ -1356,6 +1381,7 @@ async def run_workflow(
             "workflow": request.workflow.value,
             "payload": payload,
             "owner_id": owner_id,
+            "request_id": request_id,
             "gateway_token_ciphertext": (
                 base64.urlsafe_b64encode(encrypted_gateway_token).decode("ascii")
                 if encrypted_gateway_token is not None else None
@@ -1400,6 +1426,7 @@ async def run_workflow(
             request.workflow.value,
             payload,
             gateway_token,
+            request_id,
         )
     elif not settings.qstash_workflow_enabled:
         try:
@@ -1420,6 +1447,7 @@ async def run_workflow(
                 "workflow": request.workflow.value,
                 "payload": payload,
                 "owner_id": owner_id,
+                "request_id": request_id,
                 # Redis receives only this opaque reference, never the bearer.
                 "gateway_credential_id": credential_id,
             }
