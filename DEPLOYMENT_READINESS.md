@@ -89,3 +89,16 @@ Paid durable topology: API, UI, worker, scheduler, PostgreSQL, and persistent Ke
 ## Status language
 
 Use **CI passing** for the current code state. Do not describe FlowPilot as a fully validated production deployment until the P0/P1 blockers in `docs/PRODUCTION_GAP_REGISTER.md` are closed and the live acceptance tests have evidence attached.
+
+## Coordinated portfolio remediation — current code and CI — 22 December 2026
+
+Current main commit: `5f4ea63f691471745c374c61553b37d4a76e05e3`.
+GitHub Actions: [CI run 50972644884](https://github.com/AsaifAli/AI-Automation-Command-Center/actions/runs/50972644884) — **passed, 260 passed, 6 warnings**; Ruff checks passed.
+
+Additional current code-level coverage:
+- Run creation accepts a bounded owner-scoped `Idempotency-Key`. A stable key maps to a deterministic run ID; a same-payload retry returns the same run, a different payload is rejected with HTTP 409, and the Redis repository has atomic concurrent-creation coverage. Request correlation IDs remain separate from idempotency identity.
+- Dispatch recovery uses existing persisted payloads and generation IDs. Queued RQ runs can be re-enqueued with the same generation when the stored job is missing; active jobs are skipped. A claimed RQ run whose job is missing/terminal is failed for manual review rather than blindly replayed. A queued run without a durable envelope is failed with an explicit recovery code.
+- The Redis recovery scan pages a bounded recent window (up to 100,000 records) to locate the oldest active candidates, capped at 10,000. Operators should inspect recovery counts and `dispatch_recovery_redis_scan_limit_reached`.
+- Request correlation now follows RQ/QStash dispatch into worker workflow execution.
+
+**Still partial/external:** database commit and queue publication are not a single transaction. QStash claimed deliveries are not replayed without authoritative remote delivery status. These controls reduce and expose crash windows but do not prove exactly-once external side effects. Gateway daily token allowances are optional and disabled by default; they are token quotas, not USD/provider billing ceilings. Live Studio→Gateway→worker→provider acceptance, persistent hosted PostgreSQL/Redis, restore/rollback drills, hosted monitoring/paging, and GitHub branch protection remain external gates. The Render demo topology is not a durable production topology.
